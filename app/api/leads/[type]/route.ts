@@ -6,6 +6,7 @@ import { hashIp, maskMobile, maskPan } from "@/lib/hash";
 import { notify } from "@/lib/notify";
 import { rateLimit } from "@/lib/rate-limit";
 import { newRefCode } from "@/lib/refcode";
+import { getClientIp, verifyTurnstile } from "@/lib/request";
 import {
   attributionSchema,
   CONSENT_TEXT_VERSION,
@@ -36,35 +37,6 @@ const TYPE_ALIASES: Record<string, LeadTypeKey> = {
   partner: "partner",
   contact: "contact",
 };
-
-function clientIp(req: NextRequest): string {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return req.headers.get("x-real-ip") ?? "0.0.0.0";
-}
-
-async function verifyTurnstile(
-  token: string | undefined,
-  ip: string,
-): Promise<boolean> {
-  const secret = process.env.TURNSTILE_SECRET_KEY;
-  if (!secret) return true; // captcha not enabled
-  if (!token) return false;
-  try {
-    const res = await fetch(
-      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ secret, response: token, remoteip: ip }),
-      },
-    );
-    const data = (await res.json()) as { success?: boolean };
-    return data.success === true;
-  } catch {
-    return true; // fail open — captcha outage must not block borrowers
-  }
-}
 
 /** Render the notification email body. Full fields — this goes to the
  *  lead owner's inbox, not to logs. */
@@ -125,8 +97,21 @@ export async function POST(
     });
   }
 
-  const ip = clientIp(req);
-  const ipKey = hashIp(ip);
+  const ip = getClientIp(req);
+  let ipKey: string;
+  try {
+    ipKey = hashIp(ip);
+  } catch (err) {
+    console.error("[lead] hash configuration error:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          "We couldn't save your details just now. Please retry, or WhatsApp us directly.",
+      },
+      { status: 500 },
+    );
+  }
 
   if (!(await verifyTurnstile(body.turnstileToken, ip))) {
     return NextResponse.json(
@@ -184,7 +169,20 @@ export async function POST(
   const attribution = attributionSchema.safeParse(body.attribution ?? {});
   const attr = attribution.success ? attribution.data : {};
 
-  const db = getDb();
+  let db: ReturnType<typeof getDb>;
+  try {
+    db = getDb();
+  } catch (err) {
+    console.error("[lead] database unavailable:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          "We couldn't save your details just now. Please retry, or WhatsApp us directly.",
+      },
+      { status: 500 },
+    );
+  }
   // Personal-loan and credit-score forms have an explicit checkbox (validated
   // `true` above); the other forms present consent-by-submission copy next to
   // the button. Either way a validated submission carries consent — record it.

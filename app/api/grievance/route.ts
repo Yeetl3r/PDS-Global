@@ -7,16 +7,17 @@ import { hashIp, maskMobile } from "@/lib/hash";
 import { notify } from "@/lib/notify";
 import { rateLimit } from "@/lib/rate-limit";
 import { newGrievanceRefCode } from "@/lib/refcode";
+import { getClientIp, verifyTurnstile } from "@/lib/request";
 import { grievanceSchema } from "@/lib/schemas";
 
 /**
  * POST /api/grievance
  * Grievance and consent-revocation intake. Emails the grievance officer
  * (the legal pages promise acknowledgement within 48 hours) and stores a
- * ticket. Body: { payload: {...}, website?: string }.
+ * ticket. Body: { payload: {...}, turnstileToken?: string, website?: string }.
  */
 export async function POST(req: NextRequest) {
-  let body: { payload?: unknown; website?: string };
+  let body: { payload?: unknown; turnstileToken?: string; website?: string };
   try {
     body = await req.json();
   } catch {
@@ -31,11 +32,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, refCode: newGrievanceRefCode() });
   }
 
-  const ip =
-    req.headers.get("x-forwarded-for")?.split(",")[0].trim() ??
-    req.headers.get("x-real-ip") ??
-    "0.0.0.0";
-  const ipKey = hashIp(ip);
+  const ip = getClientIp(req);
+  let ipKey: string;
+  try {
+    ipKey = hashIp(ip);
+  } catch (err) {
+    console.error("[grievance] hash configuration error:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: `We couldn't record this just now. Please email ${config.email} directly.`,
+      },
+      { status: 500 },
+    );
+  }
+
+  if (!(await verifyTurnstile(body.turnstileToken, ip))) {
+    return NextResponse.json(
+      { ok: false, error: "Captcha verification failed — please retry." },
+      { status: 400 },
+    );
+  }
 
   const limit = await rateLimit(`gr:${ipKey}`, 5, 3600);
   if (!limit.allowed) {
@@ -65,7 +82,37 @@ export async function POST(req: NextRequest) {
   }
   const { kind, ...payload } = parsed.data;
 
-  const db = getDb();
+  if (payload.mobile) {
+    const mobileLimit = await rateLimit(
+      `gr:mob:${hashIp(payload.mobile)}`,
+      5,
+      3600,
+    );
+    if (!mobileLimit.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "We already have recent requests for this number — our grievance team will reach out shortly.",
+        },
+        { status: 429 },
+      );
+    }
+  }
+
+  let db: ReturnType<typeof getDb>;
+  try {
+    db = getDb();
+  } catch (err) {
+    console.error("[grievance] database unavailable:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: `We couldn't record this just now. Please email ${config.email} directly.`,
+      },
+      { status: 500 },
+    );
+  }
   let ticket: { refCode: string } | null = null;
   for (let attempt = 0; attempt < 5 && !ticket; attempt++) {
     try {

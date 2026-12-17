@@ -1,5 +1,7 @@
 # PDS-Global
 
+[![CI](https://github.com/Yeetl3r/PDS-Global/actions/workflows/ci.yml/badge.svg)](https://github.com/Yeetl3r/PDS-Global/actions/workflows/ci.yml)
+
 Backend and database layer of a loan-aggregator website for PDS Global Financial Services Pvt. Ltd. (Chennai). Visitors fill one of five enquiry forms; the server validates, persists the lead with consent provenance, and hands the visitor to a human advisor over WhatsApp. Built by a three-person team during a full-stack internship.
 
 It is a lead-capture system. It does not approve loans, route to banks, pull bureau data, verify KYC or take payments.
@@ -26,7 +28,7 @@ flowchart TB
 
 - `Lead`: `refCode` (unique), `type` enum (`quick_apply`, `personal_loan`, `credit_score`, `partner`, `contact`), `payload` JSONB holding the validated form, `status` enum (`new`, `contacted`, `in_progress`, `closed`, `spam`), UTM attribution columns, `ipHash`, `userAgent`, `consentGiven`, `consentTextVersion`, `consentTimestamp`. Indexed on `(type, createdAt)`, `(ipHash, createdAt)` and `(status, createdAt)`.
 - `GrievanceTicket`: separate table for grievance and consent-revocation intake (`GR-` codes), served by `POST /api/grievance`.
-- One migration, `prisma/migrations/0001_init`. The client uses the `pg` driver adapter and is cached on `globalThis` in development.
+- One migration, `prisma/migrations/0001_init`. The client uses the `pg` driver adapter and is cached on `globalThis` across all environments (production and development) to reuse a single connection pool.
 
 ## Validation and form handling (`lib/schemas.ts`)
 
@@ -49,7 +51,8 @@ Reference codes (`ML-`, `CS-`, `PT-`, `CT-`, `GR-` plus six digits from `crypto.
 
 ## Privacy and abuse controls
 
-- Client IPs are stored only as a truncated salted SHA-256 (`lib/hash.ts`). **If `IP_HASH_SALT` is not set the code falls back to a fixed development salt, so set it in production.**
+- Client IPs are stored only as a truncated salted SHA-256 (`lib/hash.ts`). In production, `IP_HASH_SALT` is required (unset or placeholder values fail closed); non-production falls back to a development salt.
+- Client IP extraction (`lib/request.ts`) prefers platform/proxy headers (`cf-connecting-ip`, `x-real-ip`) and falls back to the rightmost `x-forwarded-for` entry rather than a client-spoofable leftmost value. Both `/api/leads/[type]` and `/api/grievance` enforce per-IP and per-mobile rate limits and Turnstile verification when `TURNSTILE_SECRET_KEY` is configured.
 - PAN and mobile numbers are masked in server logs.
 - Rate limiting uses Upstash Redis REST when configured and an in-memory window otherwise. Both paths fail open, so a limiter outage does not block borrowers.
 - Notification delivery runs after the response, so a mail outage cannot break the success state.
@@ -79,9 +82,9 @@ Configure at least one of `RESEND_API_KEY`, `SMTP_*` or `NOTIFY_WEBHOOK_URL` so 
 ```
 app/api/leads/[type]/route.ts   lead intake
 app/api/grievance/route.ts      grievance and consent revocation
-lib/                            schemas, db, hash, rate-limit, refcode, notify, whatsapp, config
+lib/                            schemas, db, hash, request, rate-limit, refcode, notify, whatsapp, config
 prisma/                         schema, migration, seed
-app/(site)/, app/apply/         18 pages: calculators, forms, partner onboarding, blog, legal
+app/(site)/, app/apply/         17 pages: calculators, forms, partner onboarding, blog, legal
 ```
 
 MIT licensed, see [LICENSE](LICENSE).

@@ -36,7 +36,7 @@ function collectAttribution(): Record<string, string> {
 export async function postLead(
   type: "apply" | "personal-loan" | "credit-score" | "partner" | "contact",
   payload: unknown,
-  opts?: { honeypot?: string },
+  opts?: { honeypot?: string; turnstileToken?: string },
 ): Promise<LeadResult> {
   let res: Response;
   try {
@@ -47,6 +47,9 @@ export async function postLead(
         payload,
         attribution: collectAttribution(),
         website: opts?.honeypot ?? "",
+        ...(opts?.turnstileToken
+          ? { turnstileToken: opts.turnstileToken }
+          : {}),
       }),
     });
   } catch {
